@@ -1,11 +1,20 @@
 package me.michaeldick.sonosonedrive;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.Properties;
+
+import javax.xml.ws.Endpoint;
+import javax.xml.ws.soap.SOAPFaultException;
 
 import org.junit.AfterClass;
 import org.junit.Before;
@@ -13,6 +22,7 @@ import org.junit.BeforeClass;
 import org.junit.Ignore;
 import org.junit.Test;
 
+import com.sonos.services._1.AppLinkInfo;
 import com.sonos.services._1.DeviceAuthTokenResult;
 import com.sonos.services._1.DeviceLinkCodeResult;
 import com.sonos.services._1.LastUpdate;
@@ -54,6 +64,7 @@ public class SonosServiceTest {
 	
 	@Before
 	public void setupTest() {
+		server.clearMockResponses();
 		service = new SonosService(properties);
 	}
 	
@@ -352,5 +363,80 @@ public class SonosServiceTest {
 	@Test
 	public void testSearch() throws CustomFault {	
 		fail("Not yet implemented");				
+	}
+
+	private static final String TOKEN_RESPONSE = "{\"access_token\": \"[newtoken]\", \"refresh_token\": \"[newrefresh]\"}";
+
+	@Test
+	public void testGetAppLink() throws CustomFault {
+		server.setMockResponse("devicecode", 200, "{\"user_code\": \"ABCD1234\", \"device_code\": \"[thedevicecode]\", \"verification_uri\": \"https://microsoft.com/devicelogin\"}");
+
+		AppLinkInfo info = service.getAppLink("MyTestHousehold", "hw", "os", "app", "callback").getAuthorizeAccount();
+
+		assertEquals("SIGN_IN", info.getAppUrlStringId());
+		assertNull(info.getAppUrl());
+		assertEquals("https://microsoft.com/devicelogin", info.getDeviceLink().getRegUrl());
+		assertEquals("ABCD1234", info.getDeviceLink().getLinkCode());
+		assertEquals("[thedevicecode]", info.getDeviceLink().getLinkDeviceId());
+		assertTrue(info.getDeviceLink().isShowLinkCode());
+	}
+
+	private static String pollFault(String error) throws CustomFault {
+		server.setMockResponse("token", 400, "{\"error\": \"" + error + "\"}");
+		try {
+			service.getDeviceAuthToken("MyTestHousehold", "code", "deviceId", "callback");
+		} catch (SOAPFaultException e) {
+			return e.getFault().getFaultString();
+		}
+		return null;
+	}
+
+	@Test
+	public void testGetDeviceAuthTokenPolling() throws CustomFault {
+		assertEquals(SonosService.NOT_LINKED_RETRY, pollFault("authorization_pending"));
+		assertEquals(SonosService.NOT_LINKED_RETRY, pollFault("slow_down"));
+		assertEquals(SonosService.NOT_LINKED_FAILURE, pollFault("authorization_declined"));
+		assertEquals(SonosService.NOT_LINKED_FAILURE, pollFault("expired_token"));
+	}
+
+	@Test
+	public void testRefreshAuthToken() throws CustomFault {
+		server.setMockResponse("token", 200, TOKEN_RESPONSE);
+
+		DeviceAuthTokenResult response = service.refreshAuthToken();
+
+		assertEquals("[newtoken]", response.getAuthToken());
+		assertEquals("[newrefresh]", response.getPrivateKey());
+	}
+
+	private static HttpResponse<String> soapCall(String url, String body) throws Exception {
+		String envelope = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body>" + body + "</s:Body></s:Envelope>";
+		return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(url))
+				.header("Content-Type", "text/xml; charset=utf-8")
+				.POST(HttpRequest.BodyPublishers.ofString(envelope)).build(), HttpResponse.BodyHandlers.ofString());
+	}
+
+	/** Checks the XML Sonos actually receives. */
+	@Test
+	public void testSoapFaultsOnTheWire() throws Exception {
+		String url = "http://localhost:50037/soap";
+		String ns = " xmlns=\"http://www.sonos.com/Services/1.1\"";
+		server.setMockResponse("delta", 401, "{}");
+		server.setMockResponse("token", 200, TOKEN_RESPONSE);
+		Endpoint endpoint = Endpoint.publish(url, service);
+		try {
+			HttpResponse<String> refresh = soapCall(url, "<getLastUpdate" + ns + "/>");
+			assertEquals(500, refresh.statusCode());
+			assertTrue(refresh.body(), refresh.body().contains("Client.TokenRefreshRequired</faultcode>"));
+			assertTrue(refresh.body(), refresh.body().matches("(?s).*<ns:refreshAuthTokenResult xmlns:ns=\"http://www.sonos.com/Services/1.1\">\\s*<ns:authToken>\\[newtoken\\]</ns:authToken>\\s*<ns:privateKey>\\[newrefresh\\]</ns:privateKey>.*"));
+
+			server.setMockResponse("token", 400, "{\"error\": \"authorization_pending\"}");
+			HttpResponse<String> retry = soapCall(url, "<getDeviceAuthToken" + ns + "><householdId>h</householdId><linkCode>c</linkCode><linkDeviceId>d</linkDeviceId></getDeviceAuthToken>");
+			assertEquals(500, retry.statusCode());
+			assertTrue(retry.body(), retry.body().contains("Client.NOT_LINKED_RETRY</faultcode>"));
+			assertTrue(retry.body(), retry.body().contains("<ExceptionInfo>NOT_LINKED_RETRY</ExceptionInfo><SonosError>5</SonosError>"));
+		} finally {
+			endpoint.stop();
+		}
 	}
 }

@@ -3,6 +3,8 @@ package me.michaeldick.sonosonedrive;
 import static javax.servlet.http.HttpServletResponse.SC_OK;
 
 import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.*;
@@ -20,6 +22,7 @@ public class HttpTestServer {
     private String _responseBody;
     private String _requestBody;
     private String _mockResponseData;
+    private final Map<String, Object[]> _mockByPath = new ConcurrentHashMap<>();
  
     public HttpTestServer(int port) {
     	HTTP_PORT = port;
@@ -54,9 +57,12 @@ public class HttpTestServer {
     public Handler getMockHandler() {
         Handler handler = new AbstractHandler() {          
             public void handle(String target, Request baseRequest, HttpServletRequest request, HttpServletResponse response) throws IOException, ServletException {               
-                setResponseBody(getMockResponseData());
+                Object[] mock = _mockByPath.entrySet().stream()
+                		.filter(e -> target.endsWith(e.getKey())).map(Map.Entry::getValue).findFirst()
+                		.orElse(new Object[] {SC_OK, getMockResponseData()});
+                setResponseBody((String) mock[1]);
                 setRequestBody(IOUtils.toString(baseRequest.getInputStream()));
-                response.setStatus(SC_OK);
+                response.setStatus((Integer) mock[0]);
                 response.setContentType("application/json");
                 response.getWriter().write(getResponseBody());
                 baseRequest.setHandled(true);
@@ -99,6 +105,15 @@ public class HttpTestServer {
         _mockResponseData = mockResponseData;
     }
  
+    /** Overrides status and body for request paths ending in the given suffix. */
+    public void setMockResponse(String pathSuffix, int status, String body) {
+        _mockByPath.put(pathSuffix, new Object[] {status, body});
+    }
+
+    public void clearMockResponses() {
+        _mockByPath.clear();
+    }
+
     public String getMockResponseData() {
         return _mockResponseData;
     }

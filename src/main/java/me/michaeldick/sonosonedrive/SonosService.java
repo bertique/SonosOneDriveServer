@@ -112,6 +112,8 @@ public class SonosService implements SonosSoap {
     public static final String AUDIO = "audio"; 
     public static final String FILES = "files";
     
+    private static final String SONOS_NAMESPACE = "http://www.sonos.com/Services/1.1";
+
     // Error codes
     public static final String SESSION_INVALID = "Client.SessionIdInvalid";
     public static final String LOGIN_INVALID = "Client.LoginInvalid";
@@ -373,7 +375,8 @@ public class SonosService implements SonosSoap {
 			throwSoapFault(NOT_LINKED_RETRY, "NOT_LINKED_RETRY", "5");
 		} catch (BadRequestException e) {
 			String body = readBody(e.getResponse());
-			if("authorization_pending".equals(getErrorCode(body))) {
+			String error = getErrorCode(body);
+			if("authorization_pending".equals(error) || "slow_down".equals(error)) {
 				logger.info(householdId.hashCode() +": Not linked retry");
 				throwSoapFault(NOT_LINKED_RETRY, "NOT_LINKED_RETRY", "5");
 			}
@@ -881,7 +884,13 @@ public class SonosService implements SonosSoap {
 	public DeviceAuthTokenResult refreshAuthToken() throws CustomFault {
 		logger.debug("refreshAuthToken");
 
-		return null;			
+		// Called by Sonos when a REST request returned 401, the credentials header has the expired token
+		GraphAuth newAuth = refreshToken();
+
+		DeviceAuthTokenResult response = new DeviceAuthTokenResult();
+		response.setAuthToken(newAuth.getDeviceCode());
+		response.setPrivateKey(newAuth.getRefreshToken());
+		return response;
 	}
 	
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -928,7 +937,7 @@ public class SonosService implements SonosSoap {
 	
 	private GraphAuth getGraphAuth() {
 		Credentials creds = getCredentialsFromHeaders();
-		if(creds == null)
+		if(creds == null || creds.getLoginToken() == null || creds.getLoginToken().getToken() == null)
 			throwSoapFault(SESSION_INVALID);
 		
 		logger.debug("Got userId from header:"+creds.getLoginToken().getHouseholdId());		
@@ -1000,7 +1009,8 @@ public class SonosService implements SonosSoap {
         	JsonObject root = element.getAsJsonObject();
         	
         	String access_token = root.get("access_token").getAsString();
-        	String refresh_token = root.get("refresh_token").getAsString();
+        	// Sonos needs the refresh token back even if it did not change
+        	String refresh_token = root.has("refresh_token") ? root.get("refresh_token").getAsString() : auth.getRefreshToken();
         	
         	if(access_token.length() > 2048) {	
         		access_token = compressToken(access_token);
@@ -1044,17 +1054,17 @@ public class SonosService implements SonosSoap {
             
             if(!ExceptionDetail.isEmpty() && !SonosError.isEmpty()) {            
             	Detail detail = soapFault.addDetail();
-            	SOAPElement el1 = detail.addChildElement("ExceptionDetail");
+            	SOAPElement el1 = detail.addChildElement("ExceptionInfo");
     	        el1.setValue(ExceptionDetail);
 	            SOAPElement el = detail.addChildElement("SonosError");
 	            el.setValue(SonosError);	            
             }
             if(newAuth != null) {
             	Detail detail = soapFault.addDetail();
-            	SOAPElement container = detail.addChildElement("refreshAuthTokenResult");
-            	SOAPElement el1 = container.addChildElement("authToken");
+            	SOAPElement container = detail.addChildElement("refreshAuthTokenResult", "ns", SONOS_NAMESPACE);
+            	SOAPElement el1 = container.addChildElement("authToken", "ns", SONOS_NAMESPACE);
             	el1.setValue(newAuth.getDeviceCode());
-            	SOAPElement el2 = container.addChildElement("privateKey");
+            	SOAPElement el2 = container.addChildElement("privateKey", "ns", SONOS_NAMESPACE);
             	el2.setValue(newAuth.getRefreshToken());
             }
             
