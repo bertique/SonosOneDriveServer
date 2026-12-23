@@ -438,6 +438,8 @@ public class SonosService implements SonosSoap {
 	}
 
 	private DeviceAuthTokenResult buildAuthTokenResult(String householdId, String access_token, String refresh_token) {
+		UserInfo userInfo = requestUserInfo(householdId, access_token);
+
         if(access_token.length() > 2048) {
         	access_token = compressToken(access_token);
         }
@@ -447,7 +449,32 @@ public class SonosService implements SonosSoap {
         DeviceAuthTokenResult response = new DeviceAuthTokenResult();
 		response.setAuthToken(access_token);
 		response.setPrivateKey(refresh_token);
+		response.setUserInfo(userInfo);
 		return response;
+	}
+
+	/** Sonos stores this with the account. Signing in still works without it. */
+	private static UserInfo requestUserInfo(String householdId, String access_token) {
+		Client client = ClientBuilder.newClient();
+		try {
+			return buildUserInfo(client.target(GRAPH_API_URI)
+					.path(USER_PROFILE)
+					.request(MediaType.APPLICATION_JSON_TYPE)
+					.header("Authorization", "Bearer " + access_token)
+					.get(String.class));
+		} catch (RuntimeException e) {
+			logger.error(householdId.hashCode() +": Could not get user info: "+e.getClass().getSimpleName());
+			return null;
+		} finally {
+			client.close();
+		}
+	}
+
+	private static UserInfo buildUserInfo(String json) {
+		UserInfo info = new UserInfo();
+		// Sonos asks for a stable id that does not identify the user
+		info.setUserIdHashCode(sha256(JsonParser.parseString(json).getAsJsonObject().get("id").getAsString()));
+		return info;
 	}
 
 	@Override
@@ -910,11 +937,7 @@ public class SonosService implements SonosSoap {
 	public UserInfo getUserInfo() throws CustomFault {
 		logger.debug("getUserInfo");
 
-		String json = graphApiGetRequest(USER_PROFILE, 1, null, getGraphAuth());
-		UserInfo info = new UserInfo();
-		// Sonos asks for a stable id that does not identify the user
-		info.setUserIdHashCode(sha256(JsonParser.parseString(json).getAsJsonObject().get("id").getAsString()));
-		return info;
+		return buildUserInfo(graphApiGetRequest(USER_PROFILE, 1, null, getGraphAuth()));
 	}
 
 	private static String sha256(String value) {

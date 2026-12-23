@@ -419,6 +419,27 @@ public class SonosServiceTest {
 		assertEquals("[newrefresh]", response.getPrivateKey());
 	}
 
+	@Test
+	public void testUserInfoInAuthToken() throws Exception {
+		server.setMockResponse("token", 200, TOKEN_RESPONSE);
+		server.setMockResponse("/me", 200, "{\"id\": \"abc\", \"displayName\": \"My Name\"}");
+		String url = "http://localhost:50037/soap";
+		String call = "<getDeviceAuthToken xmlns=\"http://www.sonos.com/Services/1.1\"><householdId>h</householdId><linkCode>c</linkCode><linkDeviceId>d</linkDeviceId></getDeviceAuthToken>";
+		Endpoint endpoint = Endpoint.publish(url, service);
+		try {
+			String body = soapCall(url, call).body();
+			assertTrue(body, body.contains("<authToken>[newtoken]</authToken><privateKey>[newrefresh]</privateKey><userInfo><userIdHashCode>ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad</userIdHashCode></userInfo></getDeviceAuthTokenResult>"));
+
+			// Signing in must not depend on the user info
+			server.setMockResponse("/me", 503, "{}");
+			HttpResponse<String> without = soapCall(url, call);
+			assertEquals(200, without.statusCode());
+			assertTrue(without.body(), without.body().contains("<privateKey>[newrefresh]</privateKey></getDeviceAuthTokenResult>"));
+		} finally {
+			endpoint.stop();
+		}
+	}
+
 	private static HttpResponse<String> soapCall(String url, String body) throws Exception {
 		String envelope = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body>" + body + "</s:Body></s:Envelope>";
 		return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(url))
