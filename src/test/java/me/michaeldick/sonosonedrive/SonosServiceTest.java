@@ -28,6 +28,8 @@ import com.sonos.services._1.DeviceLinkCodeResult;
 import com.sonos.services._1.LastUpdate;
 import com.sonos.services._1_1.CustomFault;
 
+import javax.xml.ws.soap.SOAPFaultException;
+
 public class SonosServiceTest {
 
 	private static final String PROPERTIES_FILENAME = "debug.properties";
@@ -249,6 +251,20 @@ public class SonosServiceTest {
 		assertEquals("2020-04-28T23:52:55.3Z", response.getCatalog());
 	}
 	
+	/** Without a SAAJ implementation on the classpath no Sonos fault can be sent. */
+	@Test
+	public void testSoapFault() throws CustomFault {
+		Properties noDebug = new Properties();
+		noDebug.putAll(properties);
+		noDebug.setProperty("SETDEBUG", "false");
+		try {
+			new SonosService(noDebug).getLastUpdate();
+			fail("Expected a SOAP fault");
+		} catch (SOAPFaultException e) {
+			assertEquals(SonosService.SESSION_INVALID, e.getFault().getFaultString());
+		}
+	}
+
 	@Test
 	public void testGetDeviceLinkCode() throws CustomFault {
 		server.setMockResponseData("{\r\n" + 				
