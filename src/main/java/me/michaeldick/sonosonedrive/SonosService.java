@@ -1,7 +1,10 @@
 package me.michaeldick.sonosonedrive;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.List;
 import java.util.Properties;
@@ -64,6 +67,7 @@ import com.sonos.services._1.DeleteContainerResult;
 import com.sonos.services._1.DeviceAuthTokenResult;
 import com.sonos.services._1.DeviceLinkCodeResult;
 import com.sonos.services._1.EncryptionContext;
+import com.sonos.services._1.ExtendedMetadata;
 import com.sonos.services._1.GetExtendedMetadata;
 import com.sonos.services._1.GetExtendedMetadataResponse;
 import com.sonos.services._1.GetExtendedMetadataText;
@@ -127,6 +131,7 @@ public class SonosService implements SonosSoap {
 
     private static final String AUTH_API_URI_DEFAULT = "https://login.microsoftonline.com/common/oauth2/v2.0/"; 
     private static final String GRAPH_API_URI_DEFAULT = "https://graph.microsoft.com/v1.0/";
+    private static final String USER_PROFILE = "me";
     private static final String DRIVE_ROOT = "/me/drive/root";
     private static final String DRIVE_APPFOLDER = "/drive/special/approot";
     
@@ -200,8 +205,36 @@ public class SonosService implements SonosSoap {
 			GetExtendedMetadata parameters) throws CustomFault {
 		logger.debug("getExtendedMetadata id:"+parameters.getId());
 
+		GraphAuth auth = getGraphAuth();
+		String id = parameters.getId();
+		ExtendedMetadata metadata = new ExtendedMetadata();
 
-		return null;		
+		if("root".equals(id) || SonosService.FILES.equals(id) || ItemType.SEARCH.value().equals(id)) {
+			// Not OneDrive items
+			MediaCollection mc = new MediaCollection();
+			mc.setId(id);
+			mc.setItemType("root".equals(id) ? ItemType.COLLECTION : ItemType.SEARCH);
+			mc.setTitle("root".equals(id) ? "OneDrive" : "Files");
+			mc.setCanPlay(false);
+			metadata.setMediaCollection(mc);
+		} else {
+			// Strip the folder:, file: or audio: prefix
+			String json = graphApiGetRequest("me/drive/items/"+id.substring(id.indexOf(':')+1), 1, null, auth);
+			Item m = new Item(JsonParser.parseString(json).getAsJsonObject());
+			if(m.getType() == null) {
+				throwSoapFault(ITEM_NOT_FOUND);
+			} else if(isAudio(m)) {
+				MediaMetadata mmd = buildMMD(m);
+				mmd.setId(id);
+				metadata.setMediaMetadata(mmd);
+			} else {
+				metadata.setMediaCollection(buildMC(m));
+			}
+		}
+
+		GetExtendedMetadataResponse response = new GetExtendedMetadataResponse();
+		response.setGetExtendedMetadataResult(metadata);
+		return response;
 	}
 
 	@Override
@@ -614,7 +647,7 @@ public class SonosService implements SonosSoap {
 					.target(GRAPH_API_URI)
 					.path(path);
 					//.queryParam("filter", "audio ne null or folder ne null");
-			if(!path.contains("delta")) {
+			if(!path.contains("delta") && !path.equals(USER_PROFILE)) {
 				target = target.queryParam("expand", "thumbnails");
 			}
 			if(count > 1) {
@@ -876,8 +909,21 @@ public class SonosService implements SonosSoap {
 	@Override
 	public UserInfo getUserInfo() throws CustomFault {
 		logger.debug("getUserInfo");
-		// TODO Auto-generated method stub
-		return null;
+
+		String json = graphApiGetRequest(USER_PROFILE, 1, null, getGraphAuth());
+		UserInfo info = new UserInfo();
+		// Sonos asks for a stable id that does not identify the user
+		info.setUserIdHashCode(sha256(JsonParser.parseString(json).getAsJsonObject().get("id").getAsString()));
+		return info;
+	}
+
+	private static String sha256(String value) {
+		try {
+			byte[] hash = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+			return String.format("%064x", new BigInteger(1, hash));
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
 	}
 	
 	@Override

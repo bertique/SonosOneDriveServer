@@ -89,12 +89,6 @@ public class SonosServiceTest {
 	
 	@Ignore
 	@Test
-	public void testGetExtendedMetadata() throws CustomFault {
-		fail("Not yet implemented");
-	}
-
-	@Ignore
-	@Test
 	public void testReportPlaySeconds() throws CustomFault {
 		fail("Not yet implemented");		
 	}
@@ -451,6 +445,49 @@ public class SonosServiceTest {
 			assertEquals(500, retry.statusCode());
 			assertTrue(retry.body(), retry.body().contains("Client.NOT_LINKED_RETRY</faultcode>"));
 			assertTrue(retry.body(), retry.body().contains("<ExceptionInfo>NOT_LINKED_RETRY</ExceptionInfo><SonosError>5</SonosError>"));
+		} finally {
+			endpoint.stop();
+		}
+	}
+
+	@Test
+	public void testGetExtendedMetadata() throws Exception {
+		String url = "http://localhost:50037/soap";
+		server.setMockResponse("items/SONG!1", 200, "{\"id\": \"SONG!1\", \"name\": \"a.mp3\", \"file\": {\"mimeType\": \"audio/mpeg\"}, \"audio\": {\"title\": \"My Song\", \"artist\": \"My Artist\", \"duration\": 61000}}");
+		server.setMockResponse("items/DIR!2", 200, "{\"id\": \"DIR!2\", \"name\": \"My Folder\", \"folder\": {\"childCount\": 3}}");
+		server.setMockResponse("items/LINK!3", 200, "{\"id\": \"LINK!3\", \"name\": \"a.url\"}");
+		server.setMockResponse("items/GONE!4", 404, "{}");
+		Endpoint endpoint = Endpoint.publish(url, service);
+		try {
+			String song = extendedMetadata(url, "SONG!1");
+			assertTrue(song, song.contains("<getExtendedMetadataResult><mediaMetadata><id>SONG!1</id><itemType>track</itemType>"));
+			assertTrue(song, song.contains("<title>My Song</title>") && song.contains("<artist>My Artist</artist>") && song.contains("<duration>61</duration>"));
+			String prefixed = extendedMetadata(url, "audio:SONG!1");
+			assertTrue(prefixed, prefixed.contains("<mediaMetadata><id>audio:SONG!1</id>"));
+			String folder = extendedMetadata(url, "folder:DIR!2");
+			assertTrue(folder, folder.contains("<getExtendedMetadataResult><mediaCollection><id>folder:DIR!2</id><itemType>collection</itemType>"));
+			assertTrue(folder, folder.contains("<title>My Folder</title>"));
+			String root = extendedMetadata(url, "root");
+			assertTrue(root, root.contains("<mediaCollection><id>root</id>"));
+			assertTrue(extendedMetadata(url, "LINK!3").contains("Client.ItemNotFound</faultcode>"));
+			assertTrue(extendedMetadata(url, "GONE!4").contains("Client.ItemNotFound</faultcode>"));
+		} finally {
+			endpoint.stop();
+		}
+	}
+
+	private static String extendedMetadata(String url, String id) throws Exception {
+		return soapCall(url, "<getExtendedMetadata xmlns=\"http://www.sonos.com/Services/1.1\"><id>" + id + "</id></getExtendedMetadata>").body();
+	}
+
+	@Test
+	public void testGetUserInfo() throws Exception {
+		server.setMockResponse("/me", 200, "{\"id\": \"abc\", \"displayName\": \"My Name\"}");
+		String url = "http://localhost:50037/soap";
+		Endpoint endpoint = Endpoint.publish(url, service);
+		try {
+			String body = soapCall(url, "<getUserInfo xmlns=\"http://www.sonos.com/Services/1.1\"/>").body();
+			assertTrue(body, body.contains("<getUserInfoResult><userIdHashCode>ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad</userIdHashCode></getUserInfoResult>"));
 		} finally {
 			endpoint.stop();
 		}
