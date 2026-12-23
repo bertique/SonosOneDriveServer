@@ -55,6 +55,7 @@ import com.mixpanel.mixpanelapi.MixpanelAPI;
 import com.sonos.services._1.AbstractMedia;
 import com.sonos.services._1.AddToContainerResult;
 import com.sonos.services._1.AlbumArtUrl;
+import com.sonos.services._1.AppLinkInfo;
 import com.sonos.services._1.AppLinkResult;
 import com.sonos.services._1.ContentKey;
 import com.sonos.services._1.CreateContainerResult;
@@ -103,7 +104,7 @@ public class SonosService implements SonosSoap {
 	public static String GRAPH_CLIENT_ID = "";		
 	
 	public static String MIXPANEL_PROJECT_TOKEN = "";
-	
+
 	public static final String PROGRAM = "program";
     public static final String DEFAULT = "default";
     public static final String FOLDER = "folder";
@@ -151,7 +152,7 @@ public class SonosService implements SonosSoap {
     	isDebug = Boolean.parseBoolean(conf.getProperty("SETDEBUG", "false"));
     	
     	GRAPH_CLIENT_ID = conf.getProperty("GRAPH_CLIENT_ID", System.getenv("GRAPH_CLIENT_ID"));
-    	
+
     	MIXPANEL_PROJECT_TOKEN = conf.getProperty("MIXPANEL_PROJECT_TOKEN", System.getenv("MIXPANEL_PROJECT_TOKEN"));
     	initializeMetrics();
     	
@@ -165,7 +166,7 @@ public class SonosService implements SonosSoap {
     	GRAPH_API_URI = GRAPH_API_URI_DEFAULT;
     	
     	MIXPANEL_PROJECT_TOKEN = System.getenv("MIXPANEL_PROJECT_TOKEN");
-    	GRAPH_CLIENT_ID = System.getenv("GRAPH_CLIENT_ID");    	    
+    	GRAPH_CLIENT_ID = System.getenv("GRAPH_CLIENT_ID");
     	initializeMetrics();
     	
     	COM_ROOT_LOGGER.setLevel(java.util.logging.Level.OFF);
@@ -173,7 +174,7 @@ public class SonosService implements SonosSoap {
     	logger.info("Initialized SonosService");
     }   
     
-    public void initializeMetrics() {    	    	
+    public void initializeMetrics() {
     	messageBuilder = new MessageBuilder(MIXPANEL_PROJECT_TOKEN);    	
     }
     
@@ -282,9 +283,13 @@ public class SonosService implements SonosSoap {
 	public DeviceLinkCodeResult getDeviceLinkCode(String householdId)
 			throws CustomFault {	
 		logger.debug("getDeviceLinkCode");
-		
-		sentMetricsEvent(householdId, "getDeviceLinkCode", null);		
-        
+
+		sentMetricsEvent(householdId, "getDeviceLinkCode", null);
+
+		return requestDeviceLink(householdId);
+	}
+
+	private DeviceLinkCodeResult requestDeviceLink(String householdId) {
 		Form form = new Form();
 		form.param("client_id", GRAPH_CLIENT_ID);						
 				
@@ -349,7 +354,7 @@ public class SonosService implements SonosSoap {
 	public DeviceAuthTokenResult getDeviceAuthToken(String householdId, String linkCode, String linkDeviceId,
 			String callbackPath) throws CustomFault {
 		logger.debug("getDeviceAuthToken");
-		
+
 		Form form = new Form();
 		form.param("client_id", GRAPH_CLIENT_ID);						
 		form.param("device_code", linkDeviceId);
@@ -393,14 +398,18 @@ public class SonosService implements SonosSoap {
         	throwSoapFault(NOT_LINKED_FAILURE, "NOT_LINKED_FAILURE", "6");
         }
 
+        return buildAuthTokenResult(householdId, access_token, refresh_token);
+	}
+
+	private DeviceAuthTokenResult buildAuthTokenResult(String householdId, String access_token, String refresh_token) {
         if(access_token.length() > 2048) {
         	access_token = compressToken(access_token);
         }
-		               
-		sentMetricsEvent(householdId, "getDeviceAuthToken", null);		        
-        
+
+		sentMetricsEvent(householdId, "getDeviceAuthToken", null);
+
         DeviceAuthTokenResult response = new DeviceAuthTokenResult();
-		response.setAuthToken(access_token);	
+		response.setAuthToken(access_token);
 		response.setPrivateKey(refresh_token);
 		return response;
 	}
@@ -845,7 +854,20 @@ public class SonosService implements SonosSoap {
 	public AppLinkResult getAppLink(String householdId, String hardware, String osVersion, String sonosAppName,
 			String callbackPath) throws CustomFault {
 		logger.debug("getAppLink");
-		return null;
+
+		sentMetricsEvent(householdId, "getAppLink", null);
+
+		// Browser sign-in via Microsoft's device code page: the Sonos app opens regUrl and
+		// shows the code, getDeviceAuthToken then polls for the token with linkDeviceId
+		DeviceLinkCodeResult deviceLink = requestDeviceLink(householdId);
+
+		AppLinkInfo info = new AppLinkInfo();
+		info.setAppUrlStringId("SIGN_IN");
+		info.setDeviceLink(deviceLink);
+
+		AppLinkResult result = new AppLinkResult();
+		result.setAuthorizeAccount(info);
+		return result;
 	}
 	
 	@Override
