@@ -568,6 +568,14 @@ public class SonosService implements SonosSoap {
 		if(parameters.getId().equals("root")) {						
 			if(hasMusicFolder()) {
 				ml = getFolderItems(musicFolderPath(), musicFolderPath()+":/children", parameters, auth);
+				if(ml.getMediaCollectionOrMediaMetadata().stream().anyMatch(m -> m instanceof MediaMetadata)) {
+					// The Sonos app shows an empty page if there are songs on the first one
+					Item folder = new Item(JsonParser.parseString(graphApiGetRequest(musicFolderPath(), 1, null, auth)).getAsJsonObject());
+					ml = new MediaList();
+					ml.getMediaCollectionOrMediaMetadata().add(buildMC(folder));
+					ml.setCount(1);
+					ml.setTotal(1);
+				}
 			} else {
 				String folder = isAppFolder() ? DRIVE_APPFOLDER : DRIVE_ROOT;
 				ml = getFolderItems(folder, folder+"/children", parameters, auth);

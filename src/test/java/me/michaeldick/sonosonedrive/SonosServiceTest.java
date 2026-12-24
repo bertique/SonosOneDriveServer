@@ -518,6 +518,9 @@ public class SonosServiceTest {
 		server.setMockResponse("items/S1", 200, item("S1", "/drives/1/root:/kids/daniel%20tiger", "a.mp3", song));
 		server.setMockResponse("items/SUB", 200, item("SUB", "/drive/root:/Kids/Daniel Tiger/Season 1", "Disc 1", dir));
 		server.setMockResponse("items/SUB/children", 200, list);
+		server.setMockResponse("/me/drive/root:/Kids/Daniel Tiger", 200, item("DT", "/drive/root:/Kids", "Daniel Tiger", dir));
+		server.setMockResponse("items/DT", 200, item("DT", "/drive/root:/Kids", "Daniel Tiger", dir));
+		server.setMockResponse("items/DT/children", 200, list);
 		server.setMockResponse("items/PERCENT", 200, item("PERCENT", "/drive/root:/Kids/Daniel Tiger/100% Hits", "d.mp3", song));
 		server.setMockResponse("items/OTHER", 200, item("OTHER", "/drive/root:/Kids", "b.mp3", song));
 		server.setMockResponse("items/ALIKE", 200, item("ALIKE", "/drive/root:/Kids", "Daniel Tiger 2", dir));
@@ -528,7 +531,18 @@ public class SonosServiceTest {
 		GetMetadata root = new GetMetadata();
 		root.setId("root");
 		root.setCount(100);
+		// There is a song in it, which the app does not show on the first page
+		MediaList first = service.getMetadata(root).getGetMetadataResult();
+		assertEquals(1, first.getCount());
+		assertEquals(1, first.getTotal());
+		assertEquals("folder:DT", first.getMediaCollectionOrMediaMetadata().get(0).getId());
+		assertEquals("Daniel Tiger", first.getMediaCollectionOrMediaMetadata().get(0).getTitle());
+		root.setId("folder:DT");
 		assertEquals("a.mp3", service.getMetadata(root).getGetMetadataResult().getMediaCollectionOrMediaMetadata().get(0).getTitle());
+		// Only folders can be shown directly
+		server.setMockResponse("/me/drive/root:/Kids/Daniel Tiger:/children", 200, "{\"value\": [" + item("SUB", "/drive/root:/Kids/Daniel Tiger", "Disc 1", dir) + "]}");
+		root.setId("root");
+		assertEquals("folder:SUB", service.getMetadata(root).getGetMetadataResult().getMediaCollectionOrMediaMetadata().get(0).getId());
 		Search search = new Search();
 		search.setTerm("a");
 		search.setCount(100);
