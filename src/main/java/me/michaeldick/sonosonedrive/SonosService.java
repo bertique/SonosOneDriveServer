@@ -137,6 +137,10 @@ public class SonosService implements SonosSoap {
     
     private static final int CAN_PLAY_COUNT = 100;
     
+    // Limit for the auth token set by Sonos
+    private static final int MAX_TOKEN_LENGTH = 2048;
+    private static final String REFRESH_TOKEN_SEPARATOR = "|rt|";
+    
     private static String AUTH_API_URI;
     private static String GRAPH_API_URI;
     private static boolean isDebug = false;
@@ -440,14 +444,14 @@ public class SonosService implements SonosSoap {
 	private DeviceAuthTokenResult buildAuthTokenResult(String householdId, String access_token, String refresh_token) {
 		UserInfo userInfo = requestUserInfo(householdId, access_token);
 
-        if(access_token.length() > 2048) {
+        if(access_token.length() > MAX_TOKEN_LENGTH) {
         	access_token = compressToken(access_token);
         }
 
 		sentMetricsEvent(householdId, "getDeviceAuthToken", null);
 
         DeviceAuthTokenResult response = new DeviceAuthTokenResult();
-		response.setAuthToken(access_token);
+		response.setAuthToken(packToken(access_token, refresh_token));
 		response.setPrivateKey(refresh_token);
 		response.setUserInfo(userInfo);
 		return response;
@@ -966,6 +970,22 @@ public class SonosService implements SonosSoap {
 	// Private methods
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////	
 	
+	/**
+	 * The Sonos app does not send the private key with its requests, only the auth token.
+	 * Keep the refresh token in there as well, so that an expired token can be renewed.
+	 */
+	private static String packToken(String access_token, String refresh_token) {
+		if(refresh_token == null) {
+			return access_token;
+		}
+		String packed = access_token + REFRESH_TOKEN_SEPARATOR + refresh_token;
+		if(packed.length() > MAX_TOKEN_LENGTH) {
+			logger.warn("No room for the refresh token in the auth token: "+packed.length());
+			return access_token;
+		}
+		return packed;
+	}
+
 	private String compressToken(String token) {
 		logger.info("Access token too long, compressing...");
 		String compressed_token = null;
@@ -1010,11 +1030,20 @@ public class SonosService implements SonosSoap {
 			throwSoapFault(SESSION_INVALID);
 		
 		logger.debug("Got userId from header:"+creds.getLoginToken().getHouseholdId());		
+		String token = creds.getLoginToken().getToken();
+		String refresh_token = creds.getLoginToken().getKey();
+		int separator = token.lastIndexOf(REFRESH_TOKEN_SEPARATOR);
+		if(separator >= 0) {
+			if(refresh_token == null || refresh_token.isEmpty()) {
+				refresh_token = token.substring(separator + REFRESH_TOKEN_SEPARATOR.length());
+			}
+			token = token.substring(0, separator);
+		}
+
 		String access_token = null;
-		if(creds.getLoginToken().getToken().startsWith("{")
-				&&creds.getLoginToken().getToken().contains("###")) {
+		if(token.startsWith("{") && token.contains("###")) {
 		
-			String[] tokenParts = creds.getLoginToken().getToken().split("###");
+			String[] tokenParts = token.split("###");
 			if(tokenParts.length==3) {						
 				Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
 				String encodedFirstTokenPart = encoder.encodeToString(tokenParts[0].getBytes(StandardCharsets.UTF_8));
@@ -1024,14 +1053,18 @@ public class SonosService implements SonosSoap {
 				throwSoapFault(NOT_LINKED_FAILURE);		
 			}
 		} else {
-			access_token = creds.getLoginToken().getToken();
+			access_token = token;
 		}
 		
-		return new GraphAuth(creds.getLoginToken().getHouseholdId(), access_token, creds.getLoginToken().getKey());	
+		return new GraphAuth(creds.getLoginToken().getHouseholdId(), access_token, refresh_token);
 	}
 	
 	private GraphAuth refreshToken() {
 		GraphAuth auth = getGraphAuth();		
+		if(auth.getRefreshToken() == null || auth.getRefreshToken().isEmpty()) {
+			logger.info(auth.getHouseholdId().hashCode() +": No refresh token, user has to sign in again");
+			throwSoapFault(AUTH_TOKEN_EXPIRED);
+		}
 		
 		Form form = new Form();
 		form.param("client_id", GRAPH_CLIENT_ID);						
@@ -1081,12 +1114,12 @@ public class SonosService implements SonosSoap {
         	// Sonos needs the refresh token back even if it did not change
         	String refresh_token = root.has("refresh_token") ? root.get("refresh_token").getAsString() : auth.getRefreshToken();
         	
-        	if(access_token.length() > 2048) {	
+        	if(access_token.length() > MAX_TOKEN_LENGTH) {	
         		access_token = compressToken(access_token);
         		logger.info("Token compressed from "+access_token.length());
             }
         	        	        
-        	newAuth.setDeviceCode(access_token);      
+        	newAuth.setDeviceCode(packToken(access_token, refresh_token));
         	newAuth.setRefreshToken(refresh_token);
             logger.info(auth.getHouseholdId().hashCode() +": Got refreshed token "+access_token.length()+" "+refresh_token.length());
         }
@@ -1150,6 +1183,7 @@ public class SonosService implements SonosSoap {
 			LoginToken t = new LoginToken();
 			t.setHouseholdId("[thehouseholdid]");
 			t.setToken("[thetoken]");
+			t.setKey("[thekey]");
 			c.setLoginToken(t);
 			return c;
 		}

@@ -21,6 +21,7 @@ public class HttpTestServer {
     private Server _server;
     private String _responseBody;
     private String _requestBody;
+    private String _authorization;
     private String _mockResponseData;
     private final Map<String, Object[]> _mockByPath = new ConcurrentHashMap<>();
  
@@ -62,6 +63,7 @@ public class HttpTestServer {
                 		.orElse(new Object[] {SC_OK, getMockResponseData()});
                 setResponseBody((String) mock[1]);
                 setRequestBody(IOUtils.toString(baseRequest.getInputStream()));
+                _authorization = request.getHeader("Authorization");
                 response.setStatus((Integer) mock[0]);
                 response.setContentType("application/json");
                 response.getWriter().write(getResponseBody());
@@ -85,6 +87,10 @@ public class HttpTestServer {
  
     public void setRequestBody(String requestBody) {
         _requestBody = requestBody;
+    }
+ 
+    public String getAuthorization() {
+        return _authorization;
     }
  
     public String getRequestBody() {

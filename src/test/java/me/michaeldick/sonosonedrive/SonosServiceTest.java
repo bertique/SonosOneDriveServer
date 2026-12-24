@@ -293,7 +293,7 @@ public class SonosServiceTest {
 		
 		DeviceAuthTokenResult response = service.getDeviceAuthToken("MyTestHousehold", "code", "deviceId", "callback");
 		
-		assertEquals("[accesstoken]", response.getAuthToken());
+		assertEquals("[accesstoken]|rt|[refreshtoken]", response.getAuthToken());
 		assertEquals("[refreshtoken]", response.getPrivateKey());
 		}
 
@@ -415,8 +415,50 @@ public class SonosServiceTest {
 
 		DeviceAuthTokenResult response = service.refreshAuthToken();
 
-		assertEquals("[newtoken]", response.getAuthToken());
+		assertEquals("[newtoken]|rt|[newrefresh]", response.getAuthToken());
 		assertEquals("[newrefresh]", response.getPrivateKey());
+	}
+
+	private static HttpResponse<String> browse(String url, String token, String key) throws Exception {
+		return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(url))
+				.header("Content-Type", "text/xml; charset=utf-8")
+				.POST(HttpRequest.BodyPublishers.ofString("<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns=\"http://www.sonos.com/Services/1.1\">"
+						+ "<s:Header><credentials><loginToken><token>" + token + "</token>" + key + "<householdId>h</householdId></loginToken></credentials></s:Header>"
+						+ "<s:Body><getMetadata><id>root</id><index>0</index><count>100</count></getMetadata></s:Body></s:Envelope>")).build(), HttpResponse.BodyHandlers.ofString());
+	}
+
+	/** The Sonos app sends the auth token without the private key. */
+	@Test
+	public void testBrowseWithoutPrivateKey() throws Exception {
+		Properties real = new Properties();
+		real.putAll(properties);
+		real.setProperty("SETDEBUG", "false");
+		String url = "http://localhost:50037/soap";
+		Endpoint endpoint = Endpoint.publish(url, new SonosService(real));
+		try {
+			server.setMockResponse("token", 200, TOKEN_RESPONSE);
+			server.setMockResponse("children", 401, "{}");
+			for (String key : new String[] {"", "<key/>"}) {
+				String expired = browse(url, "old|rt|myrefresh", key).body();
+				assertTrue(expired, expired.contains("Client.TokenRefreshRequired</faultcode>"));
+				assertTrue(expired, expired.contains("[newtoken]|rt|[newrefresh]<"));
+				assertTrue(server.getRequestBody(), server.getRequestBody().contains("refresh_token=myrefresh&"));
+			}
+			browse(url, "old|rt|myrefresh", "<key>mykey</key>");
+			assertTrue(server.getRequestBody(), server.getRequestBody().contains("refresh_token=mykey&"));
+
+			// Accounts added before the refresh token was part of the auth token
+			String old = browse(url, "old", "").body();
+			assertTrue(old, old.contains("Client.AuthTokenExpired</faultcode>"));
+
+			server.setMockResponse("children", 200, "{\"value\": [{\"id\": \"DIR!2\", \"name\": \"My Folder\", \"folder\": {\"childCount\": 3}}]}");
+			String list = browse(url, "[newtoken]|rt|[newrefresh]", "").body();
+			assertTrue(list, list.contains("<title>My Folder</title>"));
+			assertEquals("Bearer [newtoken]", server.getAuthorization());
+		} finally {
+			endpoint.stop();
+			new SonosService(properties);
+		}
 	}
 
 	@Test
@@ -428,7 +470,7 @@ public class SonosServiceTest {
 		Endpoint endpoint = Endpoint.publish(url, service);
 		try {
 			String body = soapCall(url, call).body();
-			assertTrue(body, body.contains("<authToken>[newtoken]</authToken><privateKey>[newrefresh]</privateKey><userInfo><userIdHashCode>ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad</userIdHashCode></userInfo></getDeviceAuthTokenResult>"));
+			assertTrue(body, body.contains("<authToken>[newtoken]|rt|[newrefresh]</authToken><privateKey>[newrefresh]</privateKey><userInfo><userIdHashCode>ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad</userIdHashCode></userInfo></getDeviceAuthTokenResult>"));
 
 			// Signing in must not depend on the user info
 			server.setMockResponse("/me", 503, "{}");
@@ -459,7 +501,7 @@ public class SonosServiceTest {
 			HttpResponse<String> refresh = soapCall(url, "<getLastUpdate" + ns + "/>");
 			assertEquals(500, refresh.statusCode());
 			assertTrue(refresh.body(), refresh.body().contains("Client.TokenRefreshRequired</faultcode>"));
-			assertTrue(refresh.body(), refresh.body().matches("(?s).*<ns:refreshAuthTokenResult xmlns:ns=\"http://www.sonos.com/Services/1.1\">\\s*<ns:authToken>\\[newtoken\\]</ns:authToken>\\s*<ns:privateKey>\\[newrefresh\\]</ns:privateKey>.*"));
+			assertTrue(refresh.body(), refresh.body().matches("(?s).*<ns:refreshAuthTokenResult xmlns:ns=\"http://www.sonos.com/Services/1.1\">\\s*<ns:authToken>\\[newtoken\\]\\|rt\\|\\[newrefresh\\]</ns:authToken>\\s*<ns:privateKey>\\[newrefresh\\]</ns:privateKey>.*"));
 
 			server.setMockResponse("token", 400, "{\"error\": \"authorization_pending\"}");
 			HttpResponse<String> retry = soapCall(url, "<getDeviceAuthToken" + ns + "><householdId>h</householdId><linkCode>c</linkCode><linkDeviceId>d</linkDeviceId></getDeviceAuthToken>");
