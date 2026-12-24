@@ -2,6 +2,7 @@ package me.michaeldick.sonosonedrive;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.Properties;
 
 import javax.xml.ws.Endpoint;
+import javax.xml.ws.Holder;
 import javax.xml.ws.soap.SOAPFaultException;
 
 import org.junit.AfterClass;
@@ -23,13 +25,17 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Ignore;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 
 import com.sonos.services._1.AppLinkInfo;
 import com.sonos.services._1.DeviceAuthTokenResult;
 import com.sonos.services._1.DeviceLinkCodeResult;
+import com.sonos.services._1.GetExtendedMetadata;
+import com.sonos.services._1.GetMediaMetadata;
 import com.sonos.services._1.GetMetadata;
 import com.sonos.services._1.LastUpdate;
 import com.sonos.services._1.MediaList;
+import com.sonos.services._1.Search;
 import com.sonos.services._1_1.CustomFault;
 
 import javax.xml.ws.soap.SOAPFaultException;
@@ -486,6 +492,80 @@ public class SonosServiceTest {
 		assertEquals("n1", second.getMediaCollectionOrMediaMetadata().get(0).getTitle());
 		// Never more than Sonos supports
 		assertEquals(100, folder(0, 500).getCount());
+	}
+
+	private static String item(String id, String parentPath, String name, String type) {
+		return "{\"id\": \"" + id + "\", \"name\": \"" + name + "\", \"parentReference\": {\"path\": \"" + parentPath + "\"}, " + type + "}";
+	}
+
+	private static String faultOf(ThrowingRunnable call) {
+		return assertThrows(SOAPFaultException.class, call).getFault().getFaultString();
+	}
+
+	@Test
+	public void testMusicFolder() throws Exception {
+		Properties restricted = new Properties();
+		restricted.putAll(properties);
+		restricted.setProperty("MUSIC_FOLDER", "/Kids/Daniel Tiger/");
+		service = new SonosService(restricted);
+		String song = "\"file\": {\"mimeType\": \"audio/mpeg\"}, \"audio\": {}, \"@microsoft.graph.downloadUrl\": \"https://song\"";
+		String dir = "\"folder\": {\"childCount\": 1}";
+		String list = "{\"value\": [" + item("S1", "/drives/1/root:/kids/daniel%20tiger", "a.mp3", song) + "]}";
+		server.setMockResponse("/me/drive/root/children", 500, "{}");
+		server.setMockResponse("/me/drive/root:/Kids/Daniel Tiger:/children", 200, list);
+		server.setMockResponse("/me/drive/root:/Kids/Daniel Tiger:/search(q='a')", 200, list);
+		server.setMockResponse("/me/drive/root/delta", 200, "{\"value\": [{\"lastModifiedDateTime\": \"2026-01-01\"}]}");
+		server.setMockResponse("items/S1", 200, item("S1", "/drives/1/root:/kids/daniel%20tiger", "a.mp3", song));
+		server.setMockResponse("items/SUB", 200, item("SUB", "/drive/root:/Kids/Daniel Tiger/Season 1", "Disc 1", dir));
+		server.setMockResponse("items/SUB/children", 200, list);
+		server.setMockResponse("items/PERCENT", 200, item("PERCENT", "/drive/root:/Kids/Daniel Tiger/100% Hits", "d.mp3", song));
+		server.setMockResponse("items/OTHER", 200, item("OTHER", "/drive/root:/Kids", "b.mp3", song));
+		server.setMockResponse("items/ALIKE", 200, item("ALIKE", "/drive/root:/Kids", "Daniel Tiger 2", dir));
+		server.setMockResponse("items/ALIKE/children", 200, list);
+		server.setMockResponse("items/NOPATH", 200, "{\"id\": \"NOPATH\", \"name\": \"c.mp3\", " + song + "}");
+
+		// Browsing starts in the folder
+		GetMetadata root = new GetMetadata();
+		root.setId("root");
+		root.setCount(100);
+		assertEquals("a.mp3", service.getMetadata(root).getGetMetadataResult().getMediaCollectionOrMediaMetadata().get(0).getTitle());
+		Search search = new Search();
+		search.setTerm("a");
+		search.setCount(100);
+		assertEquals(1, service.search(search).getSearchResult().getCount());
+		assertTrue(service.getLastUpdate().getCatalog().startsWith("2026-01-01 "));
+
+		GetMetadata sub = new GetMetadata();
+		sub.setId("folder:SUB");
+		sub.setCount(100);
+		assertEquals(1, service.getMetadata(sub).getGetMetadataResult().getCount());
+		assertEquals("https://song", mediaUri("S1"));
+		assertEquals("https://song", mediaUri("PERCENT"));
+
+		// Items outside the folder
+		sub.setId("folder:ALIKE");
+		assertEquals(SonosService.ITEM_NOT_FOUND, faultOf(() -> service.getMetadata(sub)));
+		for (String id : new String[] {"OTHER", "NOPATH"}) {
+			assertEquals(SonosService.ITEM_NOT_FOUND, faultOf(() -> mediaUri(id)));
+			GetMediaMetadata metadata = new GetMediaMetadata();
+			metadata.setId(id);
+			assertEquals(SonosService.ITEM_NOT_FOUND, faultOf(() -> service.getMediaMetadata(metadata)));
+			GetExtendedMetadata extended = new GetExtendedMetadata();
+			extended.setId(id);
+			assertEquals(SonosService.ITEM_NOT_FOUND, faultOf(() -> service.getExtendedMetadata(extended)));
+		}
+
+		// Everything is allowed without the setting
+		restricted.setProperty("MUSIC_FOLDER", " / ");
+		service = new SonosService(restricted);
+		assertEquals("https://song", mediaUri("OTHER"));
+		assertEquals("2026-01-01", service.getLastUpdate().getCatalog());
+	}
+
+	private static String mediaUri(String id) throws CustomFault {
+		Holder<String> uri = new Holder<>();
+		service.getMediaURI(id, null, null, null, uri, null, null, null, null, null, null);
+		return uri.value;
 	}
 
 	/** The Sonos app sends the auth token without the private key. */

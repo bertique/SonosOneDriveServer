@@ -2,11 +2,14 @@ package me.michaeldick.sonosonedrive;
 
 import java.io.IOException;
 import java.math.BigInteger;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -148,6 +151,8 @@ public class SonosService implements SonosSoap {
     private static String AUTH_API_URI;
     private static String GRAPH_API_URI;
     private static boolean isDebug = false;
+    // Folder to show instead of the whole OneDrive, e.g. "Music/Kids". Null shows everything.
+    private static String MUSIC_FOLDER;
         
     // Disable severe log message for SoapFault
     private static java.util.logging.Logger COM_ROOT_LOGGER = java.util.logging.Logger.getLogger("com.sun.xml.internal.messaging.saaj.soap.ver1_1");
@@ -164,6 +169,7 @@ public class SonosService implements SonosSoap {
     public SonosService(Properties conf) {    	
     	AUTH_API_URI = conf.getProperty("AUTH_API_URI", AUTH_API_URI_DEFAULT);
     	GRAPH_API_URI = conf.getProperty("GRAPH_API_URI", GRAPH_API_URI_DEFAULT);
+    	MUSIC_FOLDER = parseFolder(conf.getProperty("MUSIC_FOLDER", System.getenv("MUSIC_FOLDER")));
     	isDebug = Boolean.parseBoolean(conf.getProperty("SETDEBUG", "false"));
     	
     	GRAPH_CLIENT_ID = conf.getProperty("GRAPH_CLIENT_ID", System.getenv("GRAPH_CLIENT_ID"));
@@ -179,6 +185,7 @@ public class SonosService implements SonosSoap {
     public SonosService () {
     	AUTH_API_URI = AUTH_API_URI_DEFAULT;
     	GRAPH_API_URI = GRAPH_API_URI_DEFAULT;
+    	MUSIC_FOLDER = parseFolder(System.getenv("MUSIC_FOLDER"));
     	
     	MIXPANEL_PROJECT_TOKEN = System.getenv("MIXPANEL_PROJECT_TOKEN");
     	GRAPH_CLIENT_ID = System.getenv("GRAPH_CLIENT_ID");
@@ -222,13 +229,12 @@ public class SonosService implements SonosSoap {
 			MediaCollection mc = new MediaCollection();
 			mc.setId(id);
 			mc.setItemType("root".equals(id) ? ItemType.COLLECTION : ItemType.SEARCH);
-			mc.setTitle("root".equals(id) ? "OneDrive" : "Files");
+			mc.setTitle(!"root".equals(id) ? "Files" : hasMusicFolder() ? MUSIC_FOLDER.substring(MUSIC_FOLDER.lastIndexOf('/')+1) : "OneDrive");
 			mc.setCanPlay(false);
 			metadata.setMediaCollection(mc);
 		} else {
 			// Strip the folder:, file: or audio: prefix
-			String json = graphApiGetRequest("me/drive/items/"+id.substring(id.indexOf(':')+1), 1, null, auth);
-			Item m = new Item(JsonParser.parseString(json).getAsJsonObject());
+			Item m = getItem(id.substring(id.indexOf(':')+1), auth);
 			if(m.getType() == null) {
 				throwSoapFault(ITEM_NOT_FOUND);
 			} else if(isAudio(m)) {
@@ -316,6 +322,10 @@ public class SonosService implements SonosSoap {
 		
         if (mainResultList != null && mainResultList.size() > 0) {
         	lastUpdate = mainResultList.get(0).getAsJsonObject().get("lastModifiedDateTime").getAsString();
+        }
+        if(hasMusicFolder()) {
+        	// Let Sonos reload its lists when another folder is configured
+        	lastUpdate += " "+sha256(MUSIC_FOLDER).substring(0, 8);
         }
         logger.debug("Last modifed: "+lastUpdate);
 		response.setCatalog(lastUpdate);	
@@ -511,11 +521,7 @@ public class SonosService implements SonosSoap {
 		
 		GraphAuth auth = getGraphAuth();	
 				
-		String json = graphApiGetRequest("me/drive/items/"+id.replaceAll(SonosService.AUDIO+":","")+"", 1, null, auth);
-		
-		JsonElement element = JsonParser.parseString(json);
-		
-		Item m = new Item(element.getAsJsonObject());
+		Item m = getItem(id.replaceAll(SonosService.AUDIO+":",""), auth);
 
 		getMediaURIResult.value = m.getFileUri();	
 	}
@@ -527,11 +533,7 @@ public class SonosService implements SonosSoap {
 		
 		GraphAuth auth = getGraphAuth();	
 		
-		String json = graphApiGetRequest("me/drive/items/"+parameters.getId(), 1, null, auth);
-					
-		JsonElement element = JsonParser.parseString(json);
-		
-		Item m = new Item(element.getAsJsonObject());
+		Item m = getItem(parameters.getId(), auth);
 		
 		GetMediaMetadataResponse response = new GetMediaMetadataResponse();		
 		response.setGetMediaMetadataResult(buildMMD(m));					
@@ -564,9 +566,19 @@ public class SonosService implements SonosSoap {
         MediaList ml = new MediaList();
         
 		if(parameters.getId().equals("root")) {						
-			ml = getFolderItems(isAppFolder() ? DRIVE_APPFOLDER : DRIVE_ROOT, parameters, auth);
+			if(hasMusicFolder()) {
+				ml = getFolderItems(musicFolderPath(), musicFolderPath()+":/children", parameters, auth);
+			} else {
+				String folder = isAppFolder() ? DRIVE_APPFOLDER : DRIVE_ROOT;
+				ml = getFolderItems(folder, folder+"/children", parameters, auth);
+			}
 		} else if(parameters.getId().startsWith(SonosService.FOLDER)) {
-			ml = getFolderItems("/me/drive/items/"+parameters.getId().replaceAll(SonosService.FOLDER+":",""), parameters, auth);
+			String folderId = parameters.getId().replaceAll(SonosService.FOLDER+":","");
+			if(hasMusicFolder()) {
+				// Only to check that it is in the music folder
+				getItem(folderId, auth);
+			}
+			ml = getFolderItems("/me/drive/items/"+folderId, "/me/drive/items/"+folderId+"/children", parameters, auth);
 		} else if(parameters.getId().equals(ItemType.SEARCH.value())) {						
 			List<AbstractMedia> mcList = ml.getMediaCollectionOrMediaMetadata();
 			
@@ -590,8 +602,54 @@ public class SonosService implements SonosSoap {
 		return response;
 	}	
 	
-	private MediaList getFolderItems(String folder, GetMetadata parameters, GraphAuth auth) {
-		String path = folder+"/children";
+	private static String parseFolder(String folder) {
+		folder = folder == null ? "" : folder.trim().replaceAll("^/+|/+$", "");
+		return folder.isEmpty() ? null : folder;
+	}
+
+	private boolean hasMusicFolder() {
+		return MUSIC_FOLDER != null && !isAppFolder();
+	}
+
+	private static String musicFolderPath() {
+		StringBuilder path = new StringBuilder(DRIVE_ROOT+":");
+		for(String name : MUSIC_FOLDER.split("/+")) {
+			path.append("/").append(URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20"));
+		}
+		return path.toString();
+	}
+
+	/** Loads an item, but only if it is in the music folder. Sonos can still know others, e.g. from favorites. */
+	private Item getItem(String id, GraphAuth auth) {
+		JsonObject json = JsonParser.parseString(graphApiGetRequest("me/drive/items/"+id, 1, null, auth)).getAsJsonObject();
+		if(hasMusicFolder() && !isInMusicFolder(json)) {
+			logger.info(auth.getHouseholdId().hashCode() +": Item is not in the music folder");
+			throwSoapFault(ITEM_NOT_FOUND);
+		}
+		return new Item(json);
+	}
+
+	private static boolean isInMusicFolder(JsonObject item) {
+		JsonObject parent = item.getAsJsonObject("parentReference");
+		// e.g. /drives/123/root:/Music/Kids
+		String path = parent != null && parent.has("path") ? parent.get("path").getAsString() : "";
+		int start = path.indexOf("root:");
+		if(start < 0 || !item.has("name")) {
+			logger.error("Item has no path");
+			return false;
+		}
+		path = path.substring(start + "root:".length());
+		try {
+			path = URLDecoder.decode(path.replace("+", "%2B"), StandardCharsets.UTF_8);
+		} catch (IllegalArgumentException e) {
+			// Was not encoded, e.g. 100% Hits
+		}
+		path = path + "/" + item.get("name").getAsString() + "/";
+		// OneDrive ignores case
+		return path.toLowerCase(Locale.ROOT).startsWith("/"+MUSIC_FOLDER.replaceAll("/+", "/").toLowerCase(Locale.ROOT)+"/");
+	}
+
+	private MediaList getFolderItems(String folder, String path, GetMetadata parameters, GraphAuth auth) {
 		int index = parameters.getIndex();
 		String skipToken = null;
 
@@ -690,7 +748,7 @@ public class SonosService implements SonosSoap {
 					.target(GRAPH_API_URI)
 					.path(path);
 					//.queryParam("filter", "audio ne null or folder ne null");
-			if(!path.contains("delta") && !path.equals(USER_PROFILE)) {
+			if(!path.endsWith("/delta") && !path.equals(USER_PROFILE)) {
 				target = target.queryParam("expand", "thumbnails");
 			}
 			if(count > 1 || path.endsWith("/children") || path.contains("/search(")) {
@@ -908,7 +966,7 @@ public class SonosService implements SonosSoap {
 		
 		GraphAuth auth = getGraphAuth();
 		
-		String path = String.format("/me/drive/root/search(q='%s')", parameters.getTerm());
+		String path = String.format("%s/search(q='%s')", hasMusicFolder() ? musicFolderPath()+":" : DRIVE_ROOT, parameters.getTerm());
 		String skipToken = null;
 
 		if(parameters.getIndex() > 0) {

@@ -19,6 +19,7 @@ See instructions at [https://michaeldick.me/sonos-onedrive/](https://michaeldick
 * Import into Eclipse as Maven project
 * Create new Maven build configuration with environment variables:
 * GRAPH_CLIENT_ID 
+* MUSIC_FOLDER (optional): only show this OneDrive folder, for example `Music/Kids`. Applies to all users of the service.
 * Generate the ssl key once through Maven: *keytool:generateKeyPair*
 * Run Maven target: *tomcat:run-war*
 
