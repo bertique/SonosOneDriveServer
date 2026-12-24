@@ -5,6 +5,7 @@ import static javax.servlet.http.HttpServletResponse.SC_OK;
 import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.*;
@@ -57,10 +58,14 @@ public class HttpTestServer {
      */
     public Handler getMockHandler() {
         Handler handler = new AbstractHandler() {          
+            @SuppressWarnings("unchecked")
             public void handle(String target, Request baseRequest, HttpServletRequest request, HttpServletResponse response) throws IOException, ServletException {               
                 Object[] mock = _mockByPath.entrySet().stream()
                 		.filter(e -> target.endsWith(e.getKey())).map(Map.Entry::getValue).findFirst()
                 		.orElse(new Object[] {SC_OK, getMockResponseData()});
+                if(mock[1] instanceof Function) {
+                	mock = new Object[] {mock[0], ((Function<HttpServletRequest, String>) mock[1]).apply(request)};
+                }
                 setResponseBody((String) mock[1]);
                 setRequestBody(IOUtils.toString(baseRequest.getInputStream()));
                 _authorization = request.getHeader("Authorization");
@@ -87,6 +92,10 @@ public class HttpTestServer {
  
     public void setRequestBody(String requestBody) {
         _requestBody = requestBody;
+    }
+ 
+    public void setMockResponse(String path, int status, Function<HttpServletRequest, String> response) {
+        _mockByPath.put(path, new Object[] {status, response});
     }
  
     public String getAuthorization() {

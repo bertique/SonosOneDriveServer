@@ -11,6 +11,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
 
 import javax.xml.ws.Endpoint;
@@ -25,7 +27,9 @@ import org.junit.Test;
 import com.sonos.services._1.AppLinkInfo;
 import com.sonos.services._1.DeviceAuthTokenResult;
 import com.sonos.services._1.DeviceLinkCodeResult;
+import com.sonos.services._1.GetMetadata;
 import com.sonos.services._1.LastUpdate;
+import com.sonos.services._1.MediaList;
 import com.sonos.services._1_1.CustomFault;
 
 import javax.xml.ws.soap.SOAPFaultException;
@@ -425,6 +429,63 @@ public class SonosServiceTest {
 				.POST(HttpRequest.BodyPublishers.ofString("<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns=\"http://www.sonos.com/Services/1.1\">"
 						+ "<s:Header><credentials><loginToken><token>" + token + "</token>" + key + "<householdId>h</householdId></loginToken></credentials></s:Header>"
 						+ "<s:Body><getMetadata><id>root</id><index>0</index><count>100</count></getMetadata></s:Body></s:Envelope>")).build(), HttpResponse.BodyHandlers.ofString());
+	}
+
+	private static MediaList folder(int index, int count) throws CustomFault {
+		GetMetadata request = new GetMetadata();
+		request.setId("folder:DIR!2");
+		request.setIndex(index);
+		request.setCount(count);
+		return service.getMetadata(request).getGetMetadataResult();
+	}
+
+	/** Mocks a folder like OneDrive does: no total, and at most maxPage items at once. */
+	private static void mockFolder(int size, int maxPage) {
+		server.setMockResponse("items/DIR!2", 200, "{\"id\": \"DIR!2\", \"name\": \"My Folder\", \"folder\": {\"childCount\": " + size + "}}");
+		server.setMockResponse("items/DIR!2/children", 200, request -> {
+			String token = request.getParameter("$skipToken");
+			int start = token == null ? 0 : Integer.parseInt(token.substring(0, token.length() - 1));
+			int end = Math.min(size, start + Math.min(maxPage, request.getParameter("top") == null ? 200 : Integer.parseInt(request.getParameter("top"))));
+			StringBuilder items = new StringBuilder();
+			for (int i = start; i < end; i++) {
+				// Item 5 has no type, like a personal vault
+				items.append(i > start ? "," : "").append("{\"id\": \"" + i + "\", \"name\": \"n" + i + "\"" + (i == 5 ? "" : ", \"folder\": {\"childCount\": 1}") + "}");
+			}
+			return "{\"value\": [" + items + "]" + (end < size ? ", \"@odata.nextLink\": \"https://graph/children?$top=1&$skiptoken=" + end + "%3D\"" : "") + "}";
+		});
+	}
+
+	@Test
+	public void testLongFolder() throws CustomFault {
+		for (int maxPage : new int[] {200, 1000}) {
+			for (int size : new int[] {100, 101, 250, 630}) {
+				mockFolder(size, maxPage);
+				List<String> titles = new ArrayList<>();
+				while (titles.size() < size) {
+					MediaList page = folder(titles.size(), 100);
+					assertEquals(titles.size(), page.getIndex());
+					assertEquals(page.getCount(), page.getMediaCollectionOrMediaMetadata().size());
+					if (size == 100) {
+						// Everything fits on one page, items without a type are left out
+						assertEquals(99, page.getCount());
+						assertEquals(99, page.getTotal());
+						break;
+					}
+					assertEquals(Math.min(100, size - titles.size()), page.getCount());
+					assertEquals(size, page.getTotal());
+					page.getMediaCollectionOrMediaMetadata().forEach(m -> titles.add(m.getTitle()));
+				}
+				for (int i = 0; i < titles.size(); i++) {
+					assertEquals("n" + i, titles.get(i));
+				}
+				assertEquals(0, folder(size, 100).getCount());
+			}
+		}
+		MediaList second = folder(1, 1);
+		assertEquals(1, second.getCount());
+		assertEquals("n1", second.getMediaCollectionOrMediaMetadata().get(0).getTitle());
+		// Never more than Sonos supports
+		assertEquals(100, folder(0, 500).getCount());
 	}
 
 	/** The Sonos app sends the auth token without the private key. */

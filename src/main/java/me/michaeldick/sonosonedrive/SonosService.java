@@ -137,6 +137,10 @@ public class SonosService implements SonosSoap {
     
     private static final int CAN_PLAY_COUNT = 100;
     
+    // Largest page Sonos supports
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final Pattern SKIP_TOKEN = Pattern.compile("(?:\\$|%24)skiptoken=([^&]+)", Pattern.CASE_INSENSITIVE);
+    
     // Limit for the auth token set by Sonos
     private static final int MAX_TOKEN_LENGTH = 2048;
     private static final String REFRESH_TOKEN_SEPARATOR = "|rt|";
@@ -560,38 +564,9 @@ public class SonosService implements SonosSoap {
         MediaList ml = new MediaList();
         
 		if(parameters.getId().equals("root")) {						
-			String path = DRIVE_ROOT+"/children";
-			
-			if(isAppFolder()) {
-				path = DRIVE_APPFOLDER+"/children";
-			}
-			
-			String skipToken = null;
-
-			if(parameters.getIndex() > 0) {
-				skipToken = getSkipToken(path, parameters.getIndex(), auth);
-			}
-
-			if(parameters.getIndex() > 0 && skipToken == null) {
-				ml = pastEndMediaList(parameters.getIndex());
-			} else {
-				String json = graphApiGetRequest(path, parameters.getCount(), skipToken, auth);
-				ml = parseMediaListResponse(auth.getHouseholdId(), json);
-			}
+			ml = getFolderItems(isAppFolder() ? DRIVE_APPFOLDER : DRIVE_ROOT, parameters, auth);
 		} else if(parameters.getId().startsWith(SonosService.FOLDER)) {
-			String path = String.format("/me/drive/items/%s/children", parameters.getId().replaceAll(SonosService.FOLDER+":",""));
-			String skipToken = null;
-			
-			if(parameters.getIndex() > 0) {
-				skipToken = getSkipToken(path, parameters.getIndex(), auth);
-			}
-
-			if(parameters.getIndex() > 0 && skipToken == null) {
-				ml = pastEndMediaList(parameters.getIndex());
-			} else {
-				String json = graphApiGetRequest(path, parameters.getCount(), skipToken, auth);
-				ml = parseMediaListResponse(auth.getHouseholdId(), json);
-			}
+			ml = getFolderItems("/me/drive/items/"+parameters.getId().replaceAll(SonosService.FOLDER+":",""), parameters, auth);
 		} else if(parameters.getId().equals(ItemType.SEARCH.value())) {						
 			List<AbstractMedia> mcList = ml.getMediaCollectionOrMediaMetadata();
 			
@@ -615,23 +590,60 @@ public class SonosService implements SonosSoap {
 		return response;
 	}	
 	
-	private String getSkipToken(String path, int index, GraphAuth auth) {
+	private MediaList getFolderItems(String folder, GetMetadata parameters, GraphAuth auth) {
+		String path = folder+"/children";
+		int index = parameters.getIndex();
 		String skipToken = null;
-		String json = graphApiGetRequest(path, index, null, auth);
-		JsonObject root = JsonParser.parseString(json).getAsJsonObject();
-		// No nextLink means the requested index is at or past the end of the list
-		if(root.has("@odata.nextLink")) {
-			Pattern pattern = Pattern.compile("\\$skiptoken=([^&]+)", Pattern.CASE_INSENSITIVE);
-			Matcher matcher = pattern.matcher(root.get("@odata.nextLink").getAsString());
-			if (matcher.find())
-			{
-			    skipToken = matcher.group(1);
+
+		if(index > 0) {
+			skipToken = getSkipToken(path, index, auth);
+			if(skipToken == null) {
+				return pastEndMediaList(index);
 			}
 		}
-		JsonArray values = root.getAsJsonArray("value");
-		int numResults = values != null ? values.size() : 0;
-		logger.debug(String.format("Iteration Complete results %d, goalIndex %d", numResults, index));
-		logger.debug("SkipToken "+skipToken);
+
+		String json = graphApiGetRequest(path, Math.min(parameters.getCount(), MAX_PAGE_SIZE), skipToken, auth);
+		JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+		boolean hasMore = root.has("@odata.nextLink");
+		if(index == 0 && !hasMore) {
+			return parseMediaListResponse(auth.getHouseholdId(), json, false);
+		}
+
+		// Sonos needs full pages and the same total on each of them. The list has no total for
+		// OneDrive, so take it from the folder, and keep every item so that the indexes match.
+		MediaList ml = parseMediaListResponse(auth.getHouseholdId(), json, true);
+		int total;
+		if(root.has("@odata.count")) {
+			total = root.get("@odata.count").getAsInt();
+		} else {
+			total = new Item(JsonParser.parseString(graphApiGetRequest(folder, 1, null, auth)).getAsJsonObject()).getChildCount();
+		}
+		ml.setTotal(Math.max(total, index + ml.getCount() + (hasMore ? 1 : 0)));
+		return ml;
+	}
+
+	/** Returns the token for the page starting at index, or null if the list ends before that. */
+	private String getSkipToken(String path, int index, GraphAuth auth) {
+		String skipToken = null;
+		int remaining = index;
+		// Large pages can be split up by OneDrive
+		while(remaining > 0) {
+			JsonObject root = JsonParser.parseString(graphApiGetRequest(path, remaining, skipToken, auth)).getAsJsonObject();
+			JsonArray values = root.getAsJsonArray("value");
+			int numResults = values != null ? values.size() : 0;
+			logger.debug(String.format("Skipping %d of %d results", numResults, remaining));
+			// No nextLink means the requested index is at or past the end of the list
+			if(numResults == 0 || !root.has("@odata.nextLink")) {
+				return null;
+			}
+			Matcher matcher = SKIP_TOKEN.matcher(root.get("@odata.nextLink").getAsString());
+			if(!matcher.find()) {
+				logger.error("No skiptoken in nextLink");
+				return null;
+			}
+			skipToken = matcher.group(1);
+			remaining -= numResults;
+		}
 		return skipToken;
 	}
 
@@ -681,7 +693,7 @@ public class SonosService implements SonosSoap {
 			if(!path.contains("delta") && !path.equals(USER_PROFILE)) {
 				target = target.queryParam("expand", "thumbnails");
 			}
-			if(count > 1) {
+			if(count > 1 || path.endsWith("/children") || path.contains("/search(")) {
 				target = target.queryParam("top", count);
 			}
 			if(skipToken != null) {
@@ -721,7 +733,7 @@ public class SonosService implements SonosSoap {
 		return json;
 	}
 	
-	private static MediaList parseMediaListResponse(String userId, String json) {
+	private static MediaList parseMediaListResponse(String userId, String json, boolean keepUnknown) {
 		JsonElement element = JsonParser.parseString(json);		
 	        
 		JsonArray mainResultList = element.getAsJsonObject().getAsJsonArray("value");			
@@ -732,11 +744,12 @@ public class SonosService implements SonosSoap {
         	
             for (int i = 0; i < mainResultList.size(); i++) { 
             	Item m = new Item(mainResultList.get(i).getAsJsonObject());
-            	if(m.getType()==null) { 
+            	if(m.getType()==null && !keepUnknown) { 
             		logger.debug("Ignoring item with null type (e.g. .url files): "+m.getName());
             	} else if(isAudio(m)) {
             		mcList.add(buildMMD(m));
-            	} else if(m.getType() == Item.FileType.folder
+            	} else if(m.getType() == null
+            			|| m.getType() == Item.FileType.folder
             			|| m.getType() == Item.FileType.file) {
             		mcList.add(buildMC(m));            			
             	}
@@ -779,7 +792,7 @@ public class SonosService implements SonosSoap {
 			mc.setCanPlay(true);
 			mc.setCanEnumerate(false);
 			
-		} else if(m.getType().equals(Item.FileType.file)) {
+		} else if(m.getType() == null || m.getType().equals(Item.FileType.file)) {
 			mc.setId(SonosService.FILE+":"+m.getId());
 			mc.setItemType(ItemType.OTHER);
 			mc.setTitle(m.getName());
@@ -908,7 +921,7 @@ public class SonosService implements SonosSoap {
 			ml = pastEndMediaList(parameters.getIndex());
 		} else {
 			String json = graphApiGetRequest(path, parameters.getCount(), skipToken, auth);
-			ml = parseMediaListResponse(auth.getHouseholdId(), json);
+			ml = parseMediaListResponse(auth.getHouseholdId(), json, false);
 		}
 		// Remove 1 since personal vault is not included in response
 		ml.setTotal(ml.getTotal());
