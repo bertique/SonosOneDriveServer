@@ -138,7 +138,8 @@ public class SonosService implements SonosSoap {
     private static final String DRIVE_ROOT = "/me/drive/root";
     private static final String DRIVE_APPFOLDER = "/drive/special/approot";
     
-    private static final int CAN_PLAY_COUNT = 100;
+    // Sonos can time out when it queues a folder with more songs
+    private static final int CAN_PLAY_COUNT = 500;
     
     // Largest page Sonos supports
     private static final int MAX_PAGE_SIZE = 100;
@@ -230,7 +231,9 @@ public class SonosService implements SonosSoap {
 			mc.setId(id);
 			mc.setItemType("root".equals(id) ? ItemType.COLLECTION : ItemType.SEARCH);
 			mc.setTitle(!"root".equals(id) ? "Files" : hasMusicFolder() ? MUSIC_FOLDER.substring(MUSIC_FOLDER.lastIndexOf('/')+1) : "OneDrive");
-			mc.setCanPlay(false);
+			// Lets Sonos continue with the next song of the music folder, a whole OneDrive is too large for that
+			mc.setCanPlay("root".equals(id) && hasMusicFolder());
+			mc.setCanEnumerate(true);
 			metadata.setMediaCollection(mc);
 		} else {
 			// Strip the folder:, file: or audio: prefix

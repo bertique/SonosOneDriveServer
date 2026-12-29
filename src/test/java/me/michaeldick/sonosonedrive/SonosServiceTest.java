@@ -1,6 +1,7 @@
 package me.michaeldick.sonosonedrive;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -529,6 +530,12 @@ public class SonosServiceTest {
 		root.setId("root");
 		root.setCount(100);
 		assertEquals("a.mp3", service.getMetadata(root).getGetMetadataResult().getMediaCollectionOrMediaMetadata().get(0).getTitle());
+		// Sonos only continues with the next song if the list can be played
+		assertTrue(canPlay("root"));
+		server.setMockResponse("items/LONG", 200, item("LONG", "/drive/root:/Kids/Daniel Tiger", "Long", "\"folder\": {\"childCount\": 205}"));
+		server.setMockResponse("items/HUGE", 200, item("HUGE", "/drive/root:/Kids/Daniel Tiger", "Huge", "\"folder\": {\"childCount\": 500}"));
+		assertTrue(canPlay("folder:LONG"));
+		assertFalse(canPlay("folder:HUGE"));
 		Search search = new Search();
 		search.setTerm("a");
 		search.setCount(100);
@@ -560,6 +567,13 @@ public class SonosServiceTest {
 		service = new SonosService(restricted);
 		assertEquals("https://song", mediaUri("OTHER"));
 		assertEquals("2026-01-01", service.getLastUpdate().getCatalog());
+		assertFalse(canPlay("root"));
+	}
+
+	private static boolean canPlay(String id) throws CustomFault {
+		GetExtendedMetadata parameters = new GetExtendedMetadata();
+		parameters.setId(id);
+		return service.getExtendedMetadata(parameters).getGetExtendedMetadataResult().getMediaCollection().isCanPlay();
 	}
 
 	private static String mediaUri(String id) throws CustomFault {
